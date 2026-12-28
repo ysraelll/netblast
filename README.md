@@ -1,5 +1,7 @@
 # netblast
 
+[![Tests](https://github.com/ysraelll/netblast/actions/workflows/tests.yml/badge.svg)](https://github.com/ysraelll/netblast/actions/workflows/tests.yml)
+
 **One laptop gets ransomware. What falls next?**
 
 ![The netblast map: one infected HR laptop puts 7 other hosts at risk, and the suggested fix brings that to 0](docs/demo.gif)
@@ -102,5 +104,7 @@ To record the demo GIF again, run `python docs/make_demo.py`. It needs Google Ch
 | `src/netblast/ospf.py` | Calculates OSPF routes |
 | `src/netblast/network.py` | Follows packets. Add services to `SERVICES` here |
 | `src/netblast/blast.py` | Spreads the attack and drafts fixes |
+
+Want to help? [The contributor guide](CONTRIBUTING.md) explains how to report a wrong result, add a service or support a new command.
 
 MIT license.
