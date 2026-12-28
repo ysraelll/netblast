@@ -1,0 +1,11 @@
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+dist/
+.pytest_cache/
+netblast-map.html
+# Real configs do not belong in git
+/configs/
+# Packet Tracer files are encrypted and may hold profile details
+*.pkt

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "netblast"
+version = "0.1.0"
+description = "See how far an attacker could spread through your network, from exported Cisco configs. Works with AI assistants over MCP."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+keywords = ["network-security", "blue-team", "cisco", "mcp", "ai", "acl", "lateral-movement"]
+dependencies = []
+
+[project.optional-dependencies]
+mcp = ["mcp>=2,<3"]
+dev = ["pytest", "mcp>=2,<3"]
+
+[project.scripts]
+netblast = "netblast.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/netblast"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

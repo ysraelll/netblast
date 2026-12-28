@@ -1,0 +1,386 @@
+"""Parse the parts of a Cisco IOS config that decide where packets can go."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from ipaddress import IPv4Address, IPv4Interface, IPv4Network
+
+from . import ospf
+
+PORTS = {
+    "ftp-data": 20, "ftp": 21, "ssh": 22, "22": 22, "telnet": 23, "smtp": 25,
+    "tacacs": 49, "domain": 53, "bootps": 67, "bootpc": 68, "tftp": 69,
+    "www": 80, "http": 80, "pop3": 110, "sunrpc": 111, "ntp": 123,
+    "netbios-ns": 137, "netbios-dgm": 138, "netbios-ss": 139, "snmp": 161,
+    "snmptrap": 162, "bgp": 179, "isakmp": 500, "syslog": 514, "cmd": 514,
+    "lpd": 515, "443": 443, "non500-isakmp": 4500,
+}
+PROTOCOLS = {"6": "tcp", "17": "udp", "1": "icmp"}
+KNOWN_PROTOCOLS = {"ip", "tcp", "udp", "icmp", "esp", "ahp", "gre", "ospf", "eigrp", "igmp", "pim"}
+
+
+@dataclass(frozen=True)
+class Flow:
+    src: IPv4Address
+    dst: IPv4Address
+    protocol: str
+    sport: int
+    dport: int
+    reply: bool = False  # True for return traffic, which "established" matches
+
+    def reversed(self) -> "Flow":
+        return Flow(self.dst, self.src, self.protocol, self.dport, self.sport, True)
+
+
+@dataclass
+class Ace:
+    seq: int
+    action: str
+    text: str
+    protocol: str = "ip"
+    src: tuple[int, int] = (0, 0xFFFFFFFF)  # address, wildcard mask
+    dst: tuple[int, int] = (0, 0xFFFFFFFF)
+    sport: tuple[str, tuple[int, ...]] | None = None
+    dport: tuple[str, tuple[int, ...]] | None = None
+    established: bool = False
+    supported: bool = True
+
+    def matches(self, flow: Flow) -> bool:
+        """Could this entry match? Unsupported options count as a possible match."""
+        if self.protocol != "ip" and self.protocol != flow.protocol:
+            return False
+        if not _in(flow.src, self.src) or not _in(flow.dst, self.dst):
+            return False
+        if self.established and not flow.reply:
+            return False
+        return _port_ok(self.sport, flow.sport) and _port_ok(self.dport, flow.dport)
+
+
+@dataclass
+class Acl:
+    name: str
+    kind: str  # "standard" or "extended"
+    entries: list[Ace] = field(default_factory=list)
+
+    def add(self, ace: Ace) -> None:
+        self.entries = [e for e in self.entries if e.seq != ace.seq]
+        self.entries.append(ace)
+        self.entries.sort(key=lambda e: e.seq)
+
+    def next_seq(self) -> int:
+        return (self.entries[-1].seq // 10) * 10 + 10 if self.entries else 10
+
+
+@dataclass
+class Interface:
+    name: str
+    addresses: list[IPv4Interface] = field(default_factory=list)
+    acl_in: str | None = None
+    acl_out: str | None = None
+    shutdown: bool = False
+    ospf: ospf.InterfaceOspf = field(default_factory=ospf.InterfaceOspf)
+
+
+@dataclass(frozen=True)
+class Route:
+    prefix: IPv4Network
+    next_hop: IPv4Address | None
+    interface: str | None
+    distance: int = 1
+
+
+@dataclass
+class Device:
+    name: str
+    interfaces: dict[str, Interface] = field(default_factory=dict)
+    acls: dict[str, Acl] = field(default_factory=dict)
+    routes: list[Route] = field(default_factory=list)
+    ospf: dict[int, ospf.Process] = field(default_factory=dict)
+    dynamic_routing: bool = False  # a protocol other than OSPF, which is not modeled
+    routing: bool = True
+    warnings: list[str] = field(default_factory=list)
+
+    def warn(self, message: str) -> None:
+        if message not in self.warnings:
+            self.warnings.append(message)
+
+
+def _in(ip: IPv4Address, spec: tuple[int, int]) -> bool:
+    base, wildcard = spec
+    return (int(ip) ^ base) & ~wildcard & 0xFFFFFFFF == 0
+
+
+def _port_ok(spec: tuple[str, tuple[int, ...]] | None, port: int) -> bool:
+    if spec is None:
+        return True
+    op, values = spec
+    if op == "eq":
+        return port in values
+    if op == "neq":
+        return port not in values
+    if op == "gt":
+        return port > values[0]
+    if op == "lt":
+        return port < values[0]
+    return values[0] <= port <= values[1]
+
+
+def _is_ip(word: str) -> bool:
+    try:
+        IPv4Address(word)
+        return True
+    except ValueError:
+        return False
+
+
+def _port(word: str) -> int:
+    if word.isdigit():
+        return int(word)
+    return PORTS[word]
+
+
+def _take_address(words: list[str], standard: bool) -> tuple[int, int]:
+    word = words.pop(0)
+    if word == "any":
+        return 0, 0xFFFFFFFF
+    if word == "host":
+        return int(IPv4Address(words.pop(0))), 0
+    base = int(IPv4Address(word))
+    if words and _is_ip(words[0]):
+        return base, int(IPv4Address(words.pop(0)))
+    if standard:
+        return base, 0
+    raise ValueError("missing wildcard mask")
+
+
+def _take_ports(words: list[str]) -> tuple[str, tuple[int, ...]] | None:
+    if not words or words[0] not in ("eq", "neq", "gt", "lt", "range"):
+        return None
+    op = words.pop(0)
+    if op == "range":
+        return op, (_port(words.pop(0)), _port(words.pop(0)))
+    values = [_port(words.pop(0))]
+    while op in ("eq", "neq") and words and (words[0].isdigit() or words[0] in PORTS):
+        values.append(_port(words.pop(0)))
+    return op, tuple(values)
+
+
+def parse_ace(text: str, seq: int, standard: bool) -> Ace:
+    words = text.lower().split()
+    ace = Ace(seq, words.pop(0), text)
+    try:
+        if not standard:
+            ace.protocol = PROTOCOLS.get(words[0], words[0])
+            words.pop(0)
+            if ace.protocol not in KNOWN_PROTOCOLS:
+                ace.protocol = "ip"  # object-group or number: may match anything
+                raise ValueError("unsupported protocol")
+        ace.src = _take_address(words, standard)
+        if not standard:
+            has_ports = ace.protocol in ("tcp", "udp")
+            ace.sport = _take_ports(words) if has_ports else None
+            ace.dst = _take_address(words, standard)
+            ace.dport = _take_ports(words) if has_ports else None
+        for word in words:
+            if word == "established":
+                ace.established = True
+            elif word not in ("log", "log-input"):
+                raise ValueError(f"unsupported option {word}")
+    except (ValueError, KeyError, IndexError):
+        ace.supported = False
+    return ace
+
+
+# Settings that change where packets go, but that this version does not model.
+_UNMODELED = [
+    (r"ip nat (inside|outside)\b", "NAT is configured but not modeled"),
+    (r"(ip )?vrf (definition|forwarding|member|\S+$)", "VRFs are configured but not modeled"),
+    (r"ip policy route-map\b", "policy-based routing is configured but not modeled"),
+    (r"zone-member security\b", "zone-based firewall is configured but not modeled"),
+    (r"ip inspect\b", "stateful inspection (CBAC) is configured but not modeled"),
+    (r"crypto map\b", "crypto maps (VPN) are configured but not modeled"),
+    (r"vlan access-map\b|vlan filter\b", "VLAN access maps are configured but not modeled"),
+    (r"object-group\b", "object-groups are used but not modeled; related rules show as unknown"),
+]
+_UNMODELED_RE = [(re.compile(p), m) for p, m in _UNMODELED]
+
+_PREFIXES = {
+    "gi": "GigabitEthernet", "fa": "FastEthernet", "te": "TenGigabitEthernet",
+    "vl": "Vlan", "lo": "Loopback", "po": "Port-channel", "se": "Serial", "et": "Ethernet", "tu": "Tunnel",
+}
+
+
+def interface_name(raw: str) -> str:
+    match = re.fullmatch(r"([A-Za-z-]+)\s*([\d/.:]+)", raw.strip())
+    if not match:
+        return raw.strip()
+    letters, number = match.groups()
+    full = _PREFIXES.get(letters[:2].lower())
+    if full and full.lower().startswith(letters.lower()):
+        return full + number
+    return letters[0].upper() + letters[1:] + number
+
+
+def parse(text: str, fallback_name: str = "device") -> Device:
+    """Parse a full config."""
+    device = Device(fallback_name)
+    apply_lines(device, text)
+    return device
+
+
+def apply_lines(device: Device, text: str) -> list[str]:
+    """Apply config lines to a device. Returns the lines that had no effect here."""
+    ignored: list[str] = []
+    mode: Interface | Acl | ospf.Process | str | None = None
+    has_gateway = has_routing = no_routing = False
+
+    for raw in text.splitlines():
+        line = " ".join(raw.split())
+        if not line or line.startswith("!"):
+            continue
+        low = line.lower()
+        if low in ("end", "exit", "configure terminal", "conf t"):
+            mode = None
+            continue
+        for pattern, message in _UNMODELED_RE:
+            if pattern.match(low):
+                device.warn(message)
+
+        if isinstance(mode, Interface) and _interface_line(device, mode, line):
+            continue
+        if isinstance(mode, Acl) and _acl_line(device, mode, low):
+            continue
+
+        if isinstance(mode, ospf.Process) and ospf.process_line(mode, line, interface_name):
+            continue
+
+        words = low.split()
+        if low.startswith("interface "):
+            name = interface_name(line.split(None, 1)[1])
+            mode = device.interfaces.setdefault(name, Interface(name))
+        elif match := re.fullmatch(r"ip access-list (standard|extended) (\S+)", line, re.I):
+            kind, name = match.group(1).lower(), match.group(2)
+            mode = device.acls.setdefault(name, Acl(name, kind))
+        elif match := re.fullmatch(r"no (?:ip access-list (?:standard|extended)|access-list) (\S+)", line, re.I):
+            device.acls.pop(match.group(1), None)
+            mode = None
+        elif match := re.fullmatch(r"access-list (\d+) (.+)", low):
+            number, body = match.groups()
+            standard = 1 <= int(number) <= 99 or 1300 <= int(number) <= 1999
+            acl = device.acls.setdefault(number, Acl(number, "standard" if standard else "extended"))
+            if not body.startswith("remark"):
+                _add_ace(device, acl, body, acl.next_seq())
+            mode = None
+        elif low.startswith("ip route ") or low.startswith("no ip route "):
+            mode = None
+            if not _route_line(device, words):
+                device.warn(f"route not understood: {line}")
+                ignored.append(line)
+        elif match := re.fullmatch(r"(no )?router ospf (\d+)", low):
+            pid = int(match.group(2))
+            if match.group(1):
+                device.ospf.pop(pid, None)
+                mode = None
+            else:
+                mode = device.ospf.setdefault(pid, ospf.Process(pid))
+        elif words[0] == "router":
+            mode = "router"
+            device.dynamic_routing = True
+            device.warn(f"dynamic routing ({' '.join(words[1:2])}) is not modeled; missing routes show as unknown")
+        elif words[0] == "hostname" and len(words) > 1:
+            device.name = line.split()[1]
+            mode = None
+        elif low == "no ip routing":
+            no_routing = True
+        elif low == "ip routing":
+            has_routing = True
+            device.routing = True
+        elif low.startswith("ip default-gateway "):
+            has_gateway = True
+        else:
+            if not raw.startswith(" "):
+                mode = None
+            ignored.append(line)
+
+    if no_routing or (has_gateway and not has_routing):
+        device.routing = False
+    return ignored
+
+
+def _interface_line(device: Device, interface: Interface, line: str) -> bool:
+    low = line.lower()
+    if match := re.fullmatch(r"ip address (\S+) (\S+)( secondary)?", low):
+        if not (_is_ip(match.group(1)) and _is_ip(match.group(2))):
+            return False
+        address = IPv4Interface(f"{match.group(1)}/{match.group(2)}")
+        if match.group(3):
+            interface.addresses.append(address)
+        else:
+            interface.addresses[:1] = [address]
+    elif low.startswith("ip address "):
+        device.warn(f"{interface.name}: address is not static, so it is not modeled")
+    elif low == "no ip address":
+        interface.addresses.clear()
+    elif match := re.fullmatch(r"ip access-group (\S+) (in|out)", line, re.I):
+        setattr(interface, f"acl_{match.group(2).lower()}", match.group(1))
+    elif match := re.fullmatch(r"no ip access-group (?:\S+ )?(in|out)", low):
+        setattr(interface, f"acl_{match.group(1)}", None)
+    elif low == "shutdown":
+        interface.shutdown = True
+    elif low == "no shutdown":
+        interface.shutdown = False
+    else:
+        return ospf.interface_line(interface.ospf, low)
+    return True
+
+
+def _acl_line(device: Device, acl: Acl, low: str) -> bool:
+    if match := re.fullmatch(r"no (\d+)", low):
+        acl.entries = [e for e in acl.entries if e.seq != int(match.group(1))]
+        return True
+    if re.match(r"(\d+ )?remark\b", low):
+        return True
+    match = re.fullmatch(r"(?:(\d+) )?((?:permit|deny) .+)", low)
+    if not match:
+        return False
+    seq = int(match.group(1)) if match.group(1) else acl.next_seq()
+    _add_ace(device, acl, match.group(2), seq)
+    return True
+
+
+def _add_ace(device: Device, acl: Acl, body: str, seq: int) -> None:
+    ace = parse_ace(body, seq, acl.kind == "standard")
+    if not ace.supported:
+        device.warn(f"ACL {acl.name}: rule not fully understood: {body}")
+    acl.add(ace)
+
+
+def _route_line(device: Device, words: list[str]) -> bool:
+    remove = words[0] == "no"
+    words = words[3:] if remove else words[2:]
+    if len(words) < 2 or not (_is_ip(words[0]) and _is_ip(words[1])):
+        return False
+    try:
+        prefix = IPv4Network(f"{words[0]}/{words[1]}")
+    except ValueError:
+        return False
+    rest = words[2:]
+    interface = next_hop = None
+    if rest and not _is_ip(rest[0]):
+        interface = interface_name(rest.pop(0))
+    if rest and _is_ip(rest[0]):
+        next_hop = IPv4Address(rest.pop(0))
+    distance = int(rest.pop(0)) if rest and rest[0].isdigit() else 1
+    if remove:
+        device.routes = [
+            r for r in device.routes
+            if r.prefix != prefix or (next_hop and r.next_hop != next_hop)
+        ]
+        return True
+    if interface is None and next_hop is None:
+        return False
+    if "track" in rest:
+        device.warn("tracked static routes are treated as always up")
+    device.routes.append(Route(prefix, next_hop, interface, distance))
+    return True

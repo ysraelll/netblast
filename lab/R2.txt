@@ -1,0 +1,31 @@
+enable
+configure terminal
+hostname R2
+no ip domain-lookup
+interface Loopback0
+ ip address 10.255.2.1 255.255.255.0
+interface GigabitEthernet0/0
+ description LAN 2
+ ip address 10.1.2.1 255.255.255.0
+ no shutdown
+interface GigabitEthernet0/1
+ description Link to R1
+ ip address 10.0.12.2 255.255.255.252
+ no shutdown
+interface GigabitEthernet0/2
+ description Link to R3
+ ip address 10.0.23.1 255.255.255.252
+ no shutdown
+interface Loopback99
+ description Pretend internet
+ ip address 203.0.113.1 255.255.255.252
+ip route 0.0.0.0 0.0.0.0 203.0.113.2
+ip route 172.16.0.0 255.255.0.0 203.0.113.2
+router ospf 1
+ router-id 10.255.2.1
+ passive-interface GigabitEthernet0/0
+ redistribute static subnets
+ default-information originate
+ network 10.0.0.0 0.255.255.255 area 0
+end
+write memory
