@@ -11,6 +11,7 @@ from pathlib import Path
 from .groups import MAYBE, NO
 from .ios import Ace, Device, Flow, Interface, Route, apply_lines, missing_groups, parse
 from . import ospf
+from .detect import problem
 from .redact import redact
 
 ALLOWED, BLOCKED, UNKNOWN = "allowed", "blocked", "unknown"
@@ -134,23 +135,39 @@ class Network:
             raise ValueError(f"not a folder: {folder}")
         devices: list[Device] = []
         removed = 0
+        rejected: list[str] = []
+        skipped: list[str] = []
         for path in sorted(folder.iterdir()):
             if path.suffix.lower() not in CONFIG_SUFFIXES or not path.is_file():
+                if path.name != "assets.json" and not path.name.startswith("."):
+                    skipped.append(path.name)
                 continue
             data = path.read_bytes()
             encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
-            text, count = redact(data.decode(encoding, errors="replace"))
+            text = data.decode(encoding, errors="replace")
+            if why := problem(text):
+                rejected.append(f"  {path.name}: {why}")
+                continue
+            text, count = redact(text)
             removed += count
             device = parse(text, path.stem)
             if any(d.name == device.name for d in devices):
                 raise ValueError(f"two configs use the hostname {device.name}")
             devices.append(device)
+        if rejected:
+            # Stop instead of skipping them: a missing device would make the results wrong.
+            raise ValueError("these files cannot be used:\n" + "\n".join(rejected) +
+                             "\nnetblast reads Cisco IOS and IOS XE output of \"show running-config\". "
+                             "Replace these files or move them to another folder.")
         if not devices:
-            raise ValueError(f"no config files ({', '.join(sorted(CONFIG_SUFFIXES))}) in {folder}")
+            raise ValueError(f"no config files ({', '.join(sorted(CONFIG_SUFFIXES))}) in {folder}. "
+                             "Save the output of \"show running-config\" from each device there.")
         inventory = folder / "assets.json"
         assets = load_assets(inventory) if inventory.exists() else None
         network = cls(devices, assets)
         network.secrets_removed = removed
+        if skipped:
+            network.warnings.append(f"not read, because they are not config files: {', '.join(skipped)}")
         return network
 
     def _invent_assets(self) -> None:

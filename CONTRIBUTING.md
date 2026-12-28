@@ -61,7 +61,7 @@ Add a pattern to `src/netblast/redact.py`, and an example line to `test_secrets_
 This is a bigger job, so please open an issue first. You will need:
 
 - A parser that returns the same `Device` as `src/netblast/ios.py`
-- A way for `Network.load` to recognize the vendor, since it treats every file as Cisco IOS today
+- A way for `Network.load` to pick the right parser. `src/netblast/detect.py` already recognizes several vendors in order to reject them
 - Suggested fixes in the vendor's own commands, since `src/netblast/blast.py` writes IOS
 - A small sample network with made-up data
 

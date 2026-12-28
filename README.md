@@ -71,6 +71,8 @@ Then ask:
 2. Optionally, add an `assets.json` that lists the hosts you care about. [The sample](samples/acme-corp/assets.json) shows the format. Without it, netblast places one example host in each subnet.
 3. Run `netblast summary FOLDER` and read the warnings first.
 
+Keep other text files out of the folder. netblast stops with an error if a file comes from another vendor or is not a config.
+
 Only analyze networks you are allowed to assess, and keep real configs out of git. Secret removal covers common IOS commands. Check the output before you share it.
 
 ## Limits
@@ -81,6 +83,7 @@ This is an early version. Review every suggested command before you use it.
 - **OSPF covers:** multiple areas, costs, equal-cost paths, passive interfaces, stub areas, default routes, and redistributed static and connected routes. Routers that cannot become neighbors get a warning. Load every OSPF router's config, because a missing one leaves gaps.
 - **OSPF does not cover:** NSSA areas, virtual links, route filters, summary ranges and other redistribution. Paths that depend on them show as unknown. Authentication keys are removed, so netblast assumes they match. It does not compare MTU either.
 - **Detected but not modeled, with a warning:** EIGRP, BGP and other routing protocols, NAT, VRFs, policy routing, zone-based firewalls and VPNs.
+- **Not supported:** other vendors, and other Cisco systems such as ASA, NX-OS and IOS XR. netblast recognizes the common ones and refuses to read them.
 - **Not checked:** switch port security, host firewalls, IPv6, and access to the routers and switches themselves.
 - **Object-groups:** network and service groups, including nested ones. Rules that use a missing group, an empty group or a host name show as unknown. This follows Cisco's documentation and has not been tested on a real router, because Packet Tracer does not support object-groups on routers.
 - **Worst case:** any reachable SSH, Telnet, RPC, SMB, RDP or WinRM service counts as a possible takeover. In practice, an attacker also needs a password or a vulnerability.
@@ -100,6 +103,7 @@ To record the demo GIF again, run `python docs/make_demo.py`. It needs Google Ch
 
 | File | Purpose |
 |---|---|
+| `src/netblast/detect.py` | Rejects unsupported files |
 | `src/netblast/redact.py` | Removes secrets |
 | `src/netblast/ios.py` | Parses Cisco IOS. A new vendor needs its own parser that returns the same `Device` |
 | `src/netblast/groups.py` | Looks inside object-groups |
