@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
-from .ios import Ace, Device, Flow, Interface, Route, apply_lines, parse
+from .groups import MAYBE, NO
+from .ios import Ace, Device, Flow, Interface, Route, apply_lines, missing_groups, parse
 from . import ospf
 from .redact import redact
 
@@ -83,23 +84,30 @@ def check_acl(device: Device, name: str | None, flow: Flow) -> tuple[str, str, A
     if acl is None or not acl.entries:
         return ALLOWED, f"ACL {name} is applied but empty or missing, so IOS permits everything", None
     doubtful: Ace | None = None
+    doubt = ""
     doubts: set[str] = set()
-    verdict, decided = BLOCKED, None
+    verdict, decided, members = BLOCKED, None, ""
     for ace in acl.entries:
-        if not ace.matches(flow):
+        answer, why = ace.matches(flow, device.groups)
+        if answer == NO:
             continue
-        if not ace.supported:
-            doubtful = doubtful or ace
-            doubts.add(ALLOWED if ace.action == "permit" else BLOCKED)
+        outcome = ALLOWED if ace.action == "permit" else BLOCKED
+        if answer == MAYBE:
+            if doubtful is None:
+                doubtful, doubt = ace, why
+            doubts.add(outcome)
             continue
-        verdict = ALLOWED if ace.action == "permit" else BLOCKED
-        decided = ace
+        verdict, decided, members = outcome, ace, why
         break
     if doubtful and doubts != {verdict}:
-        return UNKNOWN, f"ACL {name} line {doubtful.seq} is not understood: {doubtful.text}", doubtful
+        return UNKNOWN, f"ACL {name} line {doubtful.seq} is not fully understood: {doubtful.text}{_because(doubt)}", doubtful
     if decided is None:
         return verdict, f"ACL {name}: implicit deny at the end", None
-    return verdict, f"ACL {name} line {decided.seq}: {decided.text}", decided
+    return verdict, f"ACL {name} line {decided.seq}: {decided.text}{_because(members)}", decided
+
+
+def _because(members: str) -> str:
+    return f" (matched {members})" if members else ""
 
 
 class Network:
@@ -163,6 +171,8 @@ class Network:
     def _check(self) -> None:
         for device in self.devices.values():
             self.warnings += [f"{device.name}: {w}" for w in device.warnings]
+            self.warnings += [f"{device.name}: object-group {n} is used but not defined or empty, so its rules "
+                              "may show as unknown" for n in missing_groups(device)]
         self.warnings += self._ospf.warnings
         for asset in self.assets.values():
             gateways = self.gateways(asset.ip)

@@ -50,7 +50,7 @@ The last value says what an attacker gains: `takeover` for control of the host, 
 2. Teach the parser in `src/netblast/ios.py` to read the command. OSPF commands belong in `src/netblast/ospf.py`.
 3. If the command was listed as not modeled, remove that warning.
 
-Object-groups are a good place to start: many real firewall rules use them, and they currently show as unknown.
+OSPF NSSA areas are a good place to start: paths that depend on them currently show as unknown.
 
 ### Hide another kind of secret
 

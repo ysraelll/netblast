@@ -77,11 +77,12 @@ Only analyze networks you are allowed to assess, and keep real configs out of gi
 
 This is an early version. Review every suggested command before you use it.
 
-- **Modeled:** Cisco IOS and IOS XE, connected and static routes, OSPF, standard and extended ACLs, and return traffic.
+- **Modeled:** Cisco IOS and IOS XE, connected and static routes, OSPF, standard and extended ACLs, object-groups, and return traffic.
 - **OSPF covers:** multiple areas, costs, equal-cost paths, passive interfaces, stub areas, default routes, and redistributed static and connected routes. Routers that cannot become neighbors get a warning. Load every OSPF router's config, because a missing one leaves gaps.
 - **OSPF does not cover:** NSSA areas, virtual links, route filters, summary ranges and other redistribution. Paths that depend on them show as unknown. Authentication keys are removed, so netblast assumes they match. It does not compare MTU either.
-- **Detected but not modeled, with a warning:** EIGRP, BGP and other routing protocols, NAT, VRFs, object-groups, policy routing, zone-based firewalls and VPNs.
+- **Detected but not modeled, with a warning:** EIGRP, BGP and other routing protocols, NAT, VRFs, policy routing, zone-based firewalls and VPNs.
 - **Not checked:** switch port security, host firewalls, IPv6, and access to the routers and switches themselves.
+- **Object-groups:** network and service groups, including nested ones. Rules that use a missing group, an empty group or a host name show as unknown. This follows Cisco's documentation and has not been tested on a real router, because Packet Tracer does not support object-groups on routers.
 - **Worst case:** any reachable SSH, Telnet, RPC, SMB, RDP or WinRM service counts as a possible takeover. In practice, an attacker also needs a password or a vulnerability.
 
 ## Check it against real routers
@@ -101,6 +102,7 @@ To record the demo GIF again, run `python docs/make_demo.py`. It needs Google Ch
 |---|---|
 | `src/netblast/redact.py` | Removes secrets |
 | `src/netblast/ios.py` | Parses Cisco IOS. A new vendor needs its own parser that returns the same `Device` |
+| `src/netblast/groups.py` | Looks inside object-groups |
 | `src/netblast/ospf.py` | Calculates OSPF routes |
 | `src/netblast/network.py` | Follows packets. Add services to `SERVICES` here |
 | `src/netblast/blast.py` | Spreads the attack and drafts fixes |
